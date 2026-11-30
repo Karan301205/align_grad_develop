@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { apiFetch, userMessage } from '../../../services/apiClient';
+import { isSignedInPagePath } from '../../../app/tabRoutes';
 
 /** Sign-up asks for 8+ characters (the form promises it); the API itself accepts 6+. */
 export const SIGNUP_MIN_PASSWORD = 8;
@@ -61,7 +62,8 @@ export default function useLandingAuth({ role, setToken, setUser, initialAuthMod
   const completeSignIn = (data) => {
     if (setToken) setToken(data.token);
     if (setUser) setUser(data.user);
-    window.history.pushState({}, '', '/');
+    // Signing in on a page's address (/jobs, /support, …) stays there; anything else starts at the dashboard.
+    if (!isSignedInPagePath(window.location.pathname)) window.history.pushState({}, '', '/');
   };
 
   const switchMode = (next) => {

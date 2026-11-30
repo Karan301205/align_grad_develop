@@ -44,7 +44,9 @@ const SupportPage = lazyPage(() => import('../../Support/SupportPage'));
 const GigsPage = lazyPage(() => import('../gigs/GigsPage'));
 
 
-export default function StudentLayout({ user, token, activeTab, setActiveTab, handleLogout, theme, toggleTheme, onOpenCompanyProfile, autoSelectOpportunity, setAutoSelectOpportunity }) {
+// `activeTab` comes from the address (app/tabRoutes.js); `setActiveTab(tab, { replace })` changes it.
+// `tabViaHistory` is true when the tab changed through Back/Forward.
+export default function StudentLayout({ user, token, activeTab, setActiveTab, tabViaHistory, handleLogout, theme, toggleTheme, onOpenCompanyProfile, autoSelectOpportunity, setAutoSelectOpportunity }) {
   const [profile, setProfile] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const mainRef = useRef(null);
@@ -262,8 +264,9 @@ export default function StudentLayout({ user, token, activeTab, setActiveTab, ha
       setWasComplete(complete);
 
       // Help & support stays open so someone stuck on their profile can still ask for help.
+      // `replace`, so Back doesn't return to the locked page and bounce here again.
       if (!complete && activeTab !== 'profile' && activeTab !== 'support') {
-        setActiveTab('profile');
+        setActiveTab('profile', { replace: true });
       }
     }
   }, [loading, profile, activeTab, setActiveTab, wasComplete]);
@@ -443,15 +446,8 @@ export default function StudentLayout({ user, token, activeTab, setActiveTab, ha
     { id: 'support', icon: LifeBuoy, label: 'Help & support', locked: false },
   ];
 
-  const goToTab = (tabId, options = {}) => {
-    const item = navItems.find(i => i.id === tabId);
-    if (item && item.locked) {
-      setAlertConfig({
-        message: unlockMessage,
-        type: 'warning'
-      });
-      return;
-    }
+  // What a page is asked to open on this visit; with no `options` it opens plainly.
+  const applyTabFocus = (tabId, options = {}) => {
     if (tabId === 'opportunities') {
       setOpportunitiesSubTab(options.subTab || '');
     }
@@ -467,16 +463,40 @@ export default function StudentLayout({ user, token, activeTab, setActiveTab, ha
     if (tabId === 'progress') {
       setProgressFocus({ stage: options.stage || 'ALL', applicationId: options.applicationId || null, jobId: options.jobId || null });
     }
-    // A job or gig opened from elsewhere only applies to that visit of its page.
-    if (tabId !== 'opportunities') {
-      setJobsFocus(null);
-      if (autoSelectOpportunity?.type === 'job') setAutoSelectOpportunity?.(null);
+    // A job opened from elsewhere only applies to that visit of its page.
+    if (tabId !== 'opportunities') setJobsFocus(null);
+    setTestFocus(null); // openTest sets its request right after goToTab
+  };
+
+  const goToTab = (tabId, options = {}) => {
+    const item = navItems.find(i => i.id === tabId);
+    if (item && item.locked) {
+      setAlertConfig({
+        message: unlockMessage,
+        type: 'warning'
+      });
+      return;
     }
+    applyTabFocus(tabId, options);
+    // A job or gig opened from elsewhere only applies to that visit of its page.
+    if (tabId !== 'opportunities' && autoSelectOpportunity?.type === 'job') setAutoSelectOpportunity?.(null);
     if (tabId !== 'gigs' && autoSelectOpportunity?.type === 'gig') setAutoSelectOpportunity?.(null);
-    setTestFocus(null); // openTest sets its request right after this
     setActiveTab(tabId);
     setSidebarOpen(false);
   };
+
+  // Back/Forward changes the tab without goToTab. Open that page plainly instead of repeating
+  // what its last visit asked for (the intro video dialog, a test, one job). Done while
+  // rendering, so the page never mounts with the old request (App clears autoSelectOpportunity).
+  const [tabShown, setTabShown] = useState(activeTab);
+  if (tabShown !== activeTab) {
+    setTabShown(activeTab);
+    if (tabViaHistory) {
+      applyTabFocus(activeTab);
+      setJobsFocus(null);
+      setSidebarOpen(false);
+    }
+  }
 
   const isPremium = isPremiumCandidate(profile, user);
   // The Profile and Home pages paint their own background and padding; <main> must

@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 
 // Import features
 import { disconnectRealtime } from '../services/realtime';
 import { lazyPage } from './lazyPage';
+import { tabPath, routeFromPath, isUnderPath, isSignedInPagePath } from './tabRoutes';
 import ConnectionLoader from '../components/ConnectionLoader';
 import CompanyProfileModal from '../components/CompanyProfileModal';
 import EmeraldSignupToast from '../components/EmeraldSignupToast';
@@ -28,13 +29,27 @@ const CommonLandingPage = lazyPage(() => import('../features/CommonLanding/pages
 const PrivacyPolicyPage = lazyPage(() => import('../features/legal/pages/PrivacyPolicyPage'));
 const TermsAndConditionsPage = lazyPage(() => import('../features/legal/pages/TermsAndConditionsPage'));
 
+// Help & support has the same address for both roles.
+const SUPPORT_PATH = tabPath('STUDENT', 'support');
+
+// Support emails link to `/?open=support`, which opens Help & support (after sign-in if needed).
+const opensSupport = () => new URLSearchParams(window.location.search).get('open') === 'support';
+
+// Addresses App shows itself (never a signed-in tab).
+const isAppOwnedPath = (path) =>
+  ['/job_brief', '/reset-password', '/privacy', '/terms', CANDIDATE_LANDING_PATH, RECRUITER_LANDING_PATH].some((p) => path.startsWith(p)) ||
+  isUnderPath(path, '/candidate') ||
+  isUnderPath(path, '/recruiter') ||
+  path === COMMON_LANDING_PATH;
+
 export default function App() {
   const [isReady, setIsReady] = useState(false);
   const [token, setToken] = useState(localStorage.getItem('token') || null);
   const [user, setUser] = useState(JSON.parse(localStorage.getItem('user')) || null);
-  // Support emails link to `/?open=support`, which opens Help & support (after sign-in if needed).
-  const [activeTab, setActiveTab] = useState(() => (new URLSearchParams(window.location.search).get('open') === 'support' ? 'support' : 'dashboard'));
-  const [currentPath, setCurrentPath] = useState(window.location.pathname);
+  // The address shown. Signed in, it picks the open tab (app/tabRoutes.js). `viaHistory` is true
+  // when it came from Back/Forward, so a layout can reset what a page was last asked to open.
+  const [route, setRoute] = useState(() => ({ path: opensSupport() ? SUPPORT_PATH : window.location.pathname, viaHistory: false }));
+  const currentPath = route.path;
   const [selectedCompanyId, setSelectedCompanyId] = useState(null);
   const [isCompanyModalOpen, setIsCompanyModalOpen] = useState(false);
   const [autoSelectOpportunity, setAutoSelectOpportunity] = useState(null);
@@ -42,11 +57,11 @@ export default function App() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    // `open=support` was read into activeTab above; drop it so a reload or a later login doesn't reopen it.
+    // `open=support` became the /support address above; drop it so a later login doesn't reopen it.
     if (params.get('open') === 'support') {
       params.delete('open');
       const rest = params.toString();
-      window.history.replaceState({}, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
+      window.history.replaceState({}, '', `${SUPPORT_PATH}${rest ? `?${rest}` : ''}`);
     }
     if (
       params.get('auth_prompt') === 'signup_required' ||
@@ -89,49 +104,87 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    const handleLocationChange = () => {
-      setCurrentPath(window.location.pathname);
+    const handleBackForward = () => {
+      setRoute({ path: window.location.pathname, viaHistory: true });
+      // A job or gig opened from a company profile applies only to that visit.
+      setAutoSelectOpportunity(null);
     };
 
-    window.addEventListener('popstate', handleLocationChange);
+    window.addEventListener('popstate', handleBackForward);
 
+    // Pages outside the layouts (auth, landing) change the address with pushState directly.
     const originalPushState = window.history.pushState;
     window.history.pushState = function (...args) {
       originalPushState.apply(window.history, args);
-      handleLocationChange();
+      setRoute({ path: window.location.pathname, viaHistory: false });
     };
 
     return () => {
-      window.removeEventListener('popstate', handleLocationChange);
+      window.removeEventListener('popstate', handleBackForward);
       window.history.pushState = originalPushState;
     };
   }, []);
 
+  /** Goes to `path` in the app. `replace` swaps the current history entry (automatic redirects). */
+  const navigate = useCallback((path, { replace = false } = {}) => {
+    if (path !== window.location.pathname) {
+      if (replace) window.history.replaceState({}, '', path);
+      else window.history.pushState({}, '', path);
+    }
+    // Also when the address is already `path`: the state may lag a replaceState made elsewhere.
+    setRoute((current) => (current.path === path && !current.viaHistory ? current : { path, viaHistory: false }));
+  }, []);
+
   useEffect(() => {
     if (token) {
+      const path = window.location.pathname;
       if (
-        window.location.pathname.startsWith('/candidate') ||
-        window.location.pathname.startsWith('/recruiter') ||
-        window.location.pathname.startsWith(RECRUITER_LANDING_PATH) ||
-        window.location.pathname.startsWith(CANDIDATE_LANDING_PATH)
+        isUnderPath(path, '/candidate') ||
+        isUnderPath(path, '/recruiter') ||
+        path.startsWith(RECRUITER_LANDING_PATH) ||
+        path.startsWith(CANDIDATE_LANDING_PATH)
       ) {
-        window.history.pushState({}, '', '/');
+        // A redirect: the address (browser history) is the external state kept in step here.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        navigate('/');
       }
     }
-  }, [token]);
+  }, [token, navigate]);
+
+  // The open tab comes from the address: /jobs, /profile, /applications/<jobId>, … (app/tabRoutes.js).
+  const role = user?.role;
+  const signedInRoute = token && user ? routeFromPath(role, currentPath) : null;
+  const activeTab = signedInRoute?.tab || 'dashboard';
+  const tabParam = signedInRoute?.param || null;
+  const hasSignedInRoute = Boolean(signedInRoute);
+  const setActiveTab = useCallback(
+    (tab, { replace = false, param = null } = {}) => navigate(tabPath(role, tab, param), { replace }),
+    [navigate, role]
+  );
+
+  // A signed-in address this role has no page for (an old link, the other role's page) shows
+  // the dashboard, so the address follows.
+  useEffect(() => {
+    if (token && user && !hasSignedInRoute && currentPath !== '/' && !isAppOwnedPath(currentPath)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- a redirect, as above
+      navigate('/', { replace: true });
+    }
+  }, [token, user, hasSignedInRoute, currentPath, navigate]);
 
   const toggleTheme = () => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'));
 
-  const handleLogout = () => {
+  // Called with nothing or a click event when the person signs out (back to the start page).
+  // An expired session keeps the address, so signing in again returns to the same page.
+  const handleLogout = (options) => {
     disconnectRealtime();
     setToken(null);
     setUser(null);
-    setActiveTab('dashboard');
+    if (!options?.keepPage) navigate('/');
   };
 
   useEffect(() => {
     const handleUnauthorized = () => {
-      handleLogout();
+      handleLogout({ keepPage: true });
     };
     window.addEventListener('aligngrade:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('aligngrade:unauthorized', handleUnauthorized);
@@ -161,7 +214,7 @@ export default function App() {
   }
 
   // Standalone public dedicated recruiter landing page with embedded auth (Register Company default for visitors)
-  if (!token && (currentPath.startsWith(RECRUITER_LANDING_PATH) || currentPath.startsWith('/recruiter'))) {
+  if (!token && (currentPath.startsWith(RECRUITER_LANDING_PATH) || isUnderPath(currentPath, '/recruiter'))) {
     const initialMode = currentPath.includes('login') ? 'login' : 'signup';
     return (
       <RecruiterLandingPage
@@ -175,7 +228,7 @@ export default function App() {
   }
 
   // Standalone public dedicated candidate landing page with embedded auth (Sign Up default for visitors)
-  if (!token && (currentPath.startsWith(CANDIDATE_LANDING_PATH) || currentPath.startsWith('/candidate'))) {
+  if (!token && (currentPath.startsWith(CANDIDATE_LANDING_PATH) || isUnderPath(currentPath, '/candidate'))) {
     const initialMode = currentPath.includes('login') ? 'login' : 'signup';
     return (
       <AuthView
@@ -200,25 +253,29 @@ export default function App() {
 
   if (!token) {
     // Cross-subdomain redirect enforcement when navigating or switching roles (active when URLs are configured)
-    if (isLandingHost && currentPath.startsWith('/candidate') && CANDIDATE_URL) {
+    if (isLandingHost && isUnderPath(currentPath, '/candidate') && CANDIDATE_URL) {
       window.location.href = `${CANDIDATE_URL}${currentPath}`;
       return null;
     }
-    if (isLandingHost && currentPath.startsWith('/recruiter') && RECRUITER_URL) {
+    if (isLandingHost && isUnderPath(currentPath, '/recruiter') && RECRUITER_URL) {
       window.location.href = `${RECRUITER_URL}${currentPath}`;
       return null;
     }
-    if (isCareerHost && currentPath.startsWith('/recruiter') && RECRUITER_URL) {
+    if (isCareerHost && isUnderPath(currentPath, '/recruiter') && RECRUITER_URL) {
       window.location.href = `${RECRUITER_URL}${currentPath}`;
       return null;
     }
-    if (isHireHost && currentPath.startsWith('/candidate') && CANDIDATE_URL) {
+    if (isHireHost && isUnderPath(currentPath, '/candidate') && CANDIDATE_URL) {
       window.location.href = `${CANDIDATE_URL}${currentPath}`;
       return null;
     }
 
+    // A signed-in page's address (a reload after the session ended, a bookmark, a support email)
+    // opens sign-in rather than sign-up; after signing in the same page opens.
+    const hostAuthMode = isSignedInPagePath(currentPath) ? 'login' : 'signup';
+
     let authView = null;
-    if (currentPath.startsWith('/candidate')) {
+    if (isUnderPath(currentPath, '/candidate')) {
       const mode = currentPath.includes('login') ? 'login' : 'signup';
       authView = (
         <AuthView
@@ -229,7 +286,7 @@ export default function App() {
           initialAuthMode={mode}
         />
       );
-    } else if (currentPath.startsWith('/recruiter')) {
+    } else if (isUnderPath(currentPath, '/recruiter')) {
       const mode = currentPath.includes('login') ? 'login' : 'signup';
       authView = (
         <RecruiterLandingPage
@@ -250,7 +307,7 @@ export default function App() {
           setUser={setUser}
           theme={theme}
           toggleTheme={toggleTheme}
-          initialAuthMode="signup"
+          initialAuthMode={hostAuthMode}
         />
       );
     } else if (isHireHost) {
@@ -263,11 +320,11 @@ export default function App() {
           setUser={setUser}
           theme={theme}
           toggleTheme={toggleTheme}
-          initialAuthMode="signup"
+          initialAuthMode={hostAuthMode}
         />
       );
     } else {
-      authView = <AuthView setToken={setToken} setUser={setUser} theme={theme} toggleTheme={toggleTheme} />;
+      authView = <AuthView setToken={setToken} setUser={setUser} theme={theme} toggleTheme={toggleTheme} initialAuthMode={hostAuthMode} />;
     }
 
     return (
@@ -286,7 +343,7 @@ export default function App() {
     );
   }
 
-  if (isLandingHost && !currentPath.startsWith('/candidate') && !currentPath.startsWith('/recruiter')) {
+  if (isLandingHost && !isUnderPath(currentPath, '/candidate') && !isUnderPath(currentPath, '/recruiter')) {
     return <AuthView setToken={setToken} setUser={setUser} theme={theme} toggleTheme={toggleTheme} />;
   }
 
@@ -338,6 +395,7 @@ export default function App() {
           token={token}
           activeTab={activeTab}
           setActiveTab={setActiveTab}
+          tabViaHistory={route.viaHistory}
           handleLogout={handleLogout}
           theme={theme}
           toggleTheme={toggleTheme}
@@ -350,6 +408,7 @@ export default function App() {
           user={user}
           token={token}
           activeTab={activeTab}
+          tabParam={tabParam}
           setActiveTab={setActiveTab}
           handleLogout={handleLogout}
           theme={theme}

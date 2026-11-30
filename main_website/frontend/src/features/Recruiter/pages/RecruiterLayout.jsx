@@ -33,7 +33,9 @@ const OPEN_BEFORE_APPROVAL = ['dashboard', ...ACCOUNT_TABS];
 // Pages that draw their own header, padding and background (the 2026-11 designs).
 const FULL_BLEED_TABS = [...ACCOUNT_TABS, 'dashboard', 'post-job', 'candidates', 'jobs', 'applications', 'gigs'];
 
-export default function RecruiterLayout({ user, token, activeTab, setActiveTab, handleLogout }) {
+// `activeTab` comes from the address (app/tabRoutes.js); `setActiveTab(tab, { replace, param })`
+// changes it. `tabParam` is the job id in /applications/<jobId> (null for all jobs).
+export default function RecruiterLayout({ user, token, activeTab, tabParam, setActiveTab, handleLogout }) {
   const [company, setCompany] = useState(null);
   const [companyError, setCompanyError] = useState(null);
   const [jobs, setJobs] = useState([]);
@@ -46,8 +48,9 @@ export default function RecruiterLayout({ user, token, activeTab, setActiveTab, 
   // they survive switching to another tab and back.
   const [gigsView, setGigsView] = useState('list');
   const [selectedGigId, setSelectedGigId] = useState(null);
-  const [selectedApplicationsJob, setSelectedApplicationsJob] = useState(null);
   const mainRef = useRef(null);
+  // Applications for one job open at /applications/<jobId>, so a reload keeps that job.
+  const openApplications = (job) => setActiveTab('applications', { param: job?.id || null });
 
 
   // Verification state
@@ -261,11 +264,12 @@ export default function RecruiterLayout({ user, token, activeTab, setActiveTab, 
   const portalLockedMessage = getPortalLockedMessage(companyVerificationStatus);
 
   // Until an admin approves the company, everything except Home and the account pages is locked.
+  // `replace`, so Back doesn't return to the locked page and bounce here again.
   useEffect(() => {
     if (!loading && !isCompanyApproved && !OPEN_BEFORE_APPROVAL.includes(activeTab)) {
-      setActiveTab('dashboard');
+      setActiveTab('dashboard', { replace: true });
     }
-  }, [loading, isCompanyApproved, activeTab]);
+  }, [loading, isCompanyApproved, activeTab, setActiveTab]);
 
   const navItems = [
     // Before approval this tab is "Home" (first-run page); afterwards the hiring dashboard.
@@ -345,7 +349,7 @@ export default function RecruiterLayout({ user, token, activeTab, setActiveTab, 
             <RefreshCw className="w-8 h-8 animate-spin text-primary" />
           </div>
         ) : (
-          <div key={activeTab}>
+          <div key={`${activeTab}:${tabParam || ''}`}>
             <Suspense fallback={<PageLoader />}>
             {activeTab === 'dashboard' && !isCompanyApproved && <FirstRunHome company={company} user={user} goToTab={goToTab} />}
 
@@ -357,10 +361,7 @@ export default function RecruiterLayout({ user, token, activeTab, setActiveTab, 
                 canSeeCandidates={isCompanyApproved}
                 token={token}
                 goToTab={goToTab}
-                onViewApplications={(job) => {
-                  setSelectedApplicationsJob(job);
-                  setActiveTab('applications');
-                }}
+                onViewApplications={openApplications}
               />
             )}
 
@@ -375,24 +376,18 @@ export default function RecruiterLayout({ user, token, activeTab, setActiveTab, 
                 handleTogglePauseJob={handleTogglePauseJob}
                 onRefresh={() => fetchRecruiterData({ silent: true })}
                 setAlertConfig={setAlertConfig}
-                onViewApplications={(job) => {
-                  setSelectedApplicationsJob(job);
-                  setActiveTab('applications');
-                }}
+                onViewApplications={openApplications}
               />
             )}
 
             {activeTab === 'applications' && (
               <ApplicationsPage
-                job={selectedApplicationsJob}
+                job={tabParam ? { id: tabParam } : null}
                 jobs={jobs}
                 loadError={jobsError}
                 token={token}
                 setAlertConfig={setAlertConfig}
-                onBack={() => {
-                  setSelectedApplicationsJob(null);
-                  setActiveTab('jobs');
-                }}
+                onBack={() => setActiveTab('jobs')}
                 onRefresh={() => fetchRecruiterData({ silent: true })}
               />
             )}
