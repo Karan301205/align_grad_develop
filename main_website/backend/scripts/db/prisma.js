@@ -16,8 +16,8 @@ require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const { ensureDatabaseUrl } = require('../../src/config/databaseUrl');
 
 ensureDatabaseUrl();
-const bin = path.resolve(__dirname, '../../node_modules/.bin/prisma');
-const result = spawnSync(bin, process.argv.slice(2), { stdio: 'inherit', env: process.env });
+const bin = require.resolve('prisma/build/index.js', { paths: [path.resolve(__dirname, '../..')] });
+const result = spawnSync(process.execPath, [bin, ...process.argv.slice(2)], { stdio: 'inherit', env: process.env });
 if (result.error) {
   console.error('Could not start the Prisma CLI:', result.error.message);
   process.exit(1);
